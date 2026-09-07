@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "id": "dovijoel.daily-background",
+  "name": "Daily Background",
+  "version": "0.3.0",
+  "author": "Dovi Joel",
+  "license": "MIT",
+  "description": "A new desktop background every day from Bing, Wikimedia Commons or NASA's Astronomy Picture of the Day, re-applied after theme changes, with a bar pill showing today's picture.",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "Widget.qml"
+  },
+  "barWidget": {
+    "displayName": "Daily Background",
+    "description": "Today's picture with its title and credit, source switcher, refresh and pause.",
+    "category": "Info",
+    "aliases": [
+      "wallpaper",
+      "background",
+      "bing",
+      "apod"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "provider": "bing",
+      "market": "en-US",
+      "resolution": "UHD",
+      "keepDays": 14,
+      "checkIntervalMinutes": 30,
+      "notify": true,
+      "reapplyOnThemeChange": true,
+      "linkIntoTheme": true,
+      "nasaApiKey": "DEMO_KEY",
+      "paused": false
+    },
+    "schema": [
+      {
+        "key": "provider",
+        "type": "enum",
+        "label": "Provider",
+        "options": [
+          "bing",
+          "wikimedia",
+          "nasa"
+        ],
+        "defaultValue": "bing",
+        "description": "Bing image of the day, Wikimedia Commons picture of the day, or NASA's Astronomy Picture of the Day."
+      },
+      {
+        "key": "market",
+        "type": "string",
+        "label": "Bing market",
+        "defaultValue": "en-US",
+        "description": "Regional edition for Bing, such as en-US, en-GB, en-ZA, de-DE or ja-JP."
+      },
+      {
+        "key": "resolution",
+        "type": "enum",
+        "label": "Resolution",
+        "options": [
+          "UHD",
+          "1920x1200",
+          "1920x1080"
+        ],
+        "defaultValue": "UHD"
+      },
+      {
+        "key": "keepDays",
+        "type": "integer",
+        "label": "Keep downloads (days)",
+        "min": 1,
+        "max": 365,
+        "step": 1,
+        "defaultValue": 14
+      },
+      {
+        "key": "checkIntervalMinutes",
+        "type": "integer",
+        "label": "Check interval (minutes)",
+        "min": 5,
+        "max": 720,
+        "step": 5,
+        "defaultValue": 30,
+        "description": "How often to look for a new day's picture. The network is only used when today's file is missing."
+      },
+      {
+        "key": "notify",
+        "type": "boolean",
+        "label": "Notify on a new picture",
+        "defaultValue": true
+      },
+      {
+        "key": "reapplyOnThemeChange",
+        "type": "boolean",
+        "label": "Re-apply after a theme change",
+        "defaultValue": true
+      },
+      {
+        "key": "linkIntoTheme",
+        "type": "boolean",
+        "label": "Show downloads in the background switcher",
+        "defaultValue": true,
+        "description": "Links each download into the current theme's background folder."
+      },
+      {
+        "key": "nasaApiKey",
+        "type": "string",
+        "label": "NASA API key",
+        "defaultValue": "DEMO_KEY",
+        "description": "Free at api.nasa.gov. DEMO_KEY works but is rate limited."
+      },
+      {
+        "key": "paused",
+        "type": "boolean",
+        "label": "Paused",
+        "defaultValue": false
+      }
+    ]
+  }
+}

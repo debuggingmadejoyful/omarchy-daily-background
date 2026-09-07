@@ -1,0 +1,367 @@
+#!/bin/bash
+# Daily background fetcher for Omarchy. Downloads today's picture from Bing,
+# Wikimedia Commons or NASA APOD, keeps a short local history, and applies it
+# with omarchy-theme-bg-set. Usable on its own or driven by the shell plugin.
+#
+#   omarchy-daily-background [fetch] [options]   fetch today's image (cached) and apply it
+#   omarchy-daily-background apply   [options]   re-apply the newest (or --date) downloaded image
+#   omarchy-daily-background status  [options]   print the newest image's metadata
+#   omarchy-daily-background history [options]   list downloaded images, newest first
+#   omarchy-daily-background prune   [options]   delete images not fetched within --keep-days
+#   omarchy-daily-background sources             list sources
+#
+# Options (env var in brackets):
+#   --source bing|wikimedia|nasa   [OMARCHY_DAILY_BACKGROUND_SOURCE]     default bing
+#   --date YYYY-MM-DD              fetch or apply that day instead of today (Bing keeps 8 days)
+#   --market <mkt>                 [OMARCHY_DAILY_BACKGROUND_MARKET]     Bing market, default en-US
+#   --resolution <res>             [OMARCHY_DAILY_BACKGROUND_RESOLUTION] UHD (default), 1920x1200, 1920x1080
+#   --keep-days <n>                [OMARCHY_DAILY_BACKGROUND_KEEP_DAYS]  default 14
+#   --nasa-key <key>               [OMARCHY_DAILY_BACKGROUND_NASA_KEY]   default DEMO_KEY
+#   --dir <path>                   [OMARCHY_DAILY_BACKGROUND_DIR]        default ~/.local/share/omarchy-daily-background
+#   --no-apply                     download only
+#   --no-link                      do not link the image into the theme's background folder
+#   --force                        refetch even if today's image is on disk
+#
+# Prints one JSON object on stdout; diagnostics go to stderr. Exit 0 on success.
+
+set -uo pipefail
+
+VERSION="0.1.0"
+UA="omarchy-daily-background/$VERSION (+https://github.com/dovijoel/omarchy-daily-background)"
+
+SOURCE="${OMARCHY_DAILY_BACKGROUND_SOURCE:-bing}"
+MARKET="${OMARCHY_DAILY_BACKGROUND_MARKET:-en-US}"
+RESOLUTION="${OMARCHY_DAILY_BACKGROUND_RESOLUTION:-UHD}"
+KEEP_DAYS="${OMARCHY_DAILY_BACKGROUND_KEEP_DAYS:-14}"
+NASA_KEY="${OMARCHY_DAILY_BACKGROUND_NASA_KEY:-DEMO_KEY}"
+DATA_DIR="${OMARCHY_DAILY_BACKGROUND_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-daily-background}"
+APPLY=1
+LINK=1
+FORCE=0
+DATE=""
+COMMAND="fetch"
+
+STATE_DIR="$HOME/.local/state/omarchy/current"
+USER_BACKGROUNDS="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/backgrounds"
+
+die() {
+  echo "omarchy-daily-background: $*" >&2
+  exit 1
+}
+
+usage() {
+  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "${1:-}" in
+  fetch | apply | status | history | prune | sources) COMMAND="$1"; shift ;;
+  -h | --help) usage; exit 0 ;;
+esac
+
+while (( $# > 0 )); do
+  case "$1" in
+    --source) SOURCE="${2:-}"; shift 2 ;;
+    --source=*) SOURCE="${1#*=}"; shift ;;
+    --market) MARKET="${2:-}"; shift 2 ;;
+    --market=*) MARKET="${1#*=}"; shift ;;
+    --resolution) RESOLUTION="${2:-}"; shift 2 ;;
+    --resolution=*) RESOLUTION="${1#*=}"; shift ;;
+    --keep-days) KEEP_DAYS="${2:-}"; shift 2 ;;
+    --keep-days=*) KEEP_DAYS="${1#*=}"; shift ;;
+    --nasa-key) NASA_KEY="${2:-}"; shift 2 ;;
+    --nasa-key=*) NASA_KEY="${1#*=}"; shift ;;
+    --date) DATE="${2:-}"; shift 2 ;;
+    --date=*) DATE="${1#*=}"; shift ;;
+    --dir) DATA_DIR="${2:-}"; shift 2 ;;
+    --dir=*) DATA_DIR="${1#*=}"; shift ;;
+    --no-apply) APPLY=0; shift ;;
+    --no-link) LINK=0; shift ;;
+    --force) FORCE=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+done
+
+case "$SOURCE" in bing | wikimedia | nasa) ;; *) die "unknown source '$SOURCE' (bing, wikimedia, nasa)" ;; esac
+[[ $KEEP_DAYS =~ ^[0-9]+$ ]] || die "--keep-days must be a whole number"
+[[ $MARKET =~ ^[A-Za-z]{2}-[A-Za-z]{2}$ ]] || die "--market must look like en-US"
+case "$RESOLUTION" in UHD | 1920x1200 | 1920x1080) ;; *) die "--resolution must be UHD, 1920x1200 or 1920x1080" ;; esac
+if [[ -n $DATE ]]; then
+  [[ $DATE =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && date -d "$DATE" >/dev/null 2>&1 || die "--date must be YYYY-MM-DD"
+  [[ $DATE > $(date +%F) ]] && die "--date cannot be in the future"
+fi
+
+for tool in curl jq; do
+  command -v "$tool" >/dev/null || die "$tool is required"
+done
+
+SOURCE_DIR="$DATA_DIR/$SOURCE"
+mkdir -p "$SOURCE_DIR" || die "cannot create $SOURCE_DIR"
+
+# ------------------------------------------------------------------ helpers
+
+http_json() {
+  # http_json <url> [curl args...]  -> body on stdout, non-zero on failure
+  curl -fsSL --max-time 20 -A "$UA" "$@"
+}
+
+strip_html() {
+  sed -e 's/<[^>]*>//g' | tr '\n' ' ' | sed -e 's/&nbsp;/ /g; s/&amp;/\&/g; s/&quot;/"/g; s/&#39;/'"'"'/g; s/  */ /g; s/^ *//; s/ *$//'
+}
+
+current_theme() {
+  cat "$STATE_DIR/theme.name" 2>/dev/null
+}
+
+current_background() {
+  readlink -f "$STATE_DIR/background" 2>/dev/null
+}
+
+pixel_width() {
+  case "$RESOLUTION" in
+    UHD) echo 3840 ;;
+    *) echo "${RESOLUTION%x*}" ;;
+  esac
+}
+
+# Each source_<name> <date> <offset> sets META_* on success and returns 0.
+# offset is how many days back from today <date> is; sources that index by
+# offset (Bing) use it, the others use the date.
+META_URL="" META_TITLE="" META_CREDIT="" META_LINK="" META_DATE="" META_DESCRIPTION=""
+
+source_bing() {
+  local date="$1" offset="$2" body
+  body=$(http_json "https://www.bing.com/HPImageArchive.aspx?format=js&idx=$offset&n=1&mkt=$MARKET") || return 1
+  local urlbase title copyright link startdate
+  urlbase=$(jq -r '.images[0].urlbase // empty' <<<"$body")
+  [[ -n $urlbase ]] || return 1
+  title=$(jq -r '.images[0].title // empty' <<<"$body")
+  copyright=$(jq -r '.images[0].copyright // empty' <<<"$body")
+  link=$(jq -r '.images[0].copyrightlink // empty' <<<"$body")
+  startdate=$(jq -r '.images[0].startdate // empty' <<<"$body")
+  # Some markets return a placeholder title; the copyright line carries the
+  # real one before the credit in parentheses.
+  if [[ -z $title || $title == "Info" ]]; then
+    title="${copyright%% (©*}"
+  fi
+  META_URL="https://www.bing.com${urlbase}_${RESOLUTION}.jpg"
+  META_TITLE="$title"
+  META_CREDIT="${copyright##*(}"; META_CREDIT="${META_CREDIT%)}"
+  META_LINK="$link"
+  META_DESCRIPTION="$copyright"
+  META_DATE="${startdate:0:4}-${startdate:4:2}-${startdate:6:2}"
+  [[ $META_DATE =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || META_DATE="$date"
+  return 0
+}
+
+source_wikimedia() {
+  local date="$1" body file info mime
+  body=$(http_json "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=images&titles=Template:Potd/$date") || return 1
+  file=$(jq -r '.query.pages[0].images[0].title // empty' <<<"$body")
+  [[ -n $file ]] || return 1
+  local encoded
+  encoded=$(jq -rn --arg f "$file" '$f | @uri')
+  info=$(http_json "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiurlwidth=$(pixel_width)&titles=$encoded") || return 1
+  mime=$(jq -r '.query.pages[0].imageinfo[0].mime // empty' <<<"$info")
+  case "$mime" in image/jpeg | image/png | image/webp) ;; *) return 1 ;; esac
+  META_URL=$(jq -r '.query.pages[0].imageinfo[0].thumburl // .query.pages[0].imageinfo[0].url // empty' <<<"$info")
+  [[ -n $META_URL ]] || return 1
+  META_URL="${META_URL%%\?*}"
+  META_TITLE="${file#File:}"; META_TITLE="${META_TITLE%.*}"
+  local artist licence
+  artist=$(jq -r '.query.pages[0].imageinfo[0].extmetadata.Artist.value // empty' <<<"$info" | strip_html)
+  licence=$(jq -r '.query.pages[0].imageinfo[0].extmetadata.LicenseShortName.value // empty' <<<"$info")
+  META_CREDIT="${artist:-Wikimedia Commons}${licence:+ · $licence}"
+  META_LINK=$(jq -r '.query.pages[0].imageinfo[0].descriptionurl // empty' <<<"$info")
+  META_DESCRIPTION=$(jq -r '.query.pages[0].imageinfo[0].extmetadata.ImageDescription.value // empty' <<<"$info" | strip_html | cut -c1-300)
+  META_DATE="$date"
+  return 0
+}
+
+source_nasa() {
+  local date="$1" body media
+  body=$(http_json "https://api.nasa.gov/planetary/apod?api_key=$NASA_KEY&date=$date") || return 1
+  media=$(jq -r '.media_type // empty' <<<"$body")
+  [[ $media == image ]] || return 1
+  if [[ $RESOLUTION == UHD ]]; then
+    META_URL=$(jq -r '.hdurl // .url // empty' <<<"$body")
+  else
+    META_URL=$(jq -r '.url // .hdurl // empty' <<<"$body")
+  fi
+  [[ -n $META_URL ]] || return 1
+  META_TITLE=$(jq -r '.title // empty' <<<"$body")
+  META_CREDIT=$(jq -r '.copyright // "NASA / public domain"' <<<"$body" | tr '\n' ' ' | sed 's/^ *//; s/ *$//')
+  META_LINK="https://apod.nasa.gov/apod/ap$(date -d "$date" +%y%m%d).html"
+  META_DESCRIPTION=$(jq -r '.explanation // empty' <<<"$body" | cut -c1-300)
+  META_DATE="$date"
+  return 0
+}
+
+newest_sidecar() {
+  ls -1 "$SOURCE_DIR"/*.json 2>/dev/null | sort | tail -n1
+}
+
+emit() {
+  # emit <sidecar> <fresh> <applied>. Sidecars from before 0.3.0 have no
+  # "day"; the file name carries it.
+  local stem; stem=$(basename "$1" .json)
+  jq -c --arg stem "$stem" --argjson fresh "$2" --argjson applied "$3" \
+    '. + {day: (.day // $stem), fresh: $fresh, applied: $applied}' "$1"
+}
+
+apply_image() {
+  local path="$1"
+  [[ -f $path ]] || return 1
+  command -v omarchy-theme-bg-set >/dev/null || die "omarchy-theme-bg-set not found; is this an Omarchy system?"
+  omarchy-theme-bg-set "$path"
+}
+
+link_into_theme() {
+  local path="$1" theme
+  (( LINK )) || return 0
+  theme=$(current_theme)
+  [[ -n $theme ]] || return 0
+  mkdir -p "$USER_BACKGROUNDS/$theme"
+  ln -sfn "$path" "$USER_BACKGROUNDS/$theme/daily-$SOURCE-$(basename "$path")"
+}
+
+prune() {
+  # Age is counted from when a file was fetched, not from the day it shows,
+  # so a past day fetched on purpose lives as long as any other download.
+  find "$SOURCE_DIR" -maxdepth 1 -type f -name '[0-9]*' -mtime "+$KEEP_DAYS" -delete 2>/dev/null
+  # Drop links that point at images we just removed, in every theme folder.
+  local link
+  for link in "$USER_BACKGROUNDS"/*/daily-*; do
+    [[ -L $link && ! -e $link ]] && rm -f "$link"
+  done
+  return 0
+}
+
+# ------------------------------------------------------------------ commands
+
+cmd_sources() {
+  cat <<'LIST'
+bing       Bing image of the day (--market picks the region, --resolution UHD/1920x1200/1920x1080)
+wikimedia  Wikimedia Commons picture of the day (freely licensed; skips days whose picture is not a photo)
+nasa       NASA Astronomy Picture of the Day (--nasa-key; DEMO_KEY works but is rate limited; skips video days)
+LIST
+}
+
+sidecar_for() {
+  # sidecar_for [date] -> path of that day's sidecar, or the newest one
+  if [[ -n ${1:-} ]]; then
+    [[ -f $SOURCE_DIR/$1.json ]] && echo "$SOURCE_DIR/$1.json"
+  else
+    newest_sidecar
+  fi
+}
+
+cmd_history() {
+  local f path applied entries=()
+  for f in $(ls -1 "$SOURCE_DIR"/*.json 2>/dev/null | sort -r); do
+    path=$(jq -r .path "$f")
+    [[ -f $path ]] || continue
+    applied=false
+    [[ $(current_background) == "$(readlink -f "$path")" ]] && applied=true
+    entries+=("$(jq -c --arg stem "$(basename "$f" .json)" --argjson applied "$applied" '. + {day: (.day // $stem), applied: $applied}' "$f")")
+  done
+  printf '%s\n' "${entries[@]}" | jq -sc 'map(select(. != null))'
+}
+
+cmd_status() {
+  local sidecar
+  sidecar=$(sidecar_for "$DATE")
+  [[ -n $sidecar ]] || die "no image downloaded yet for $SOURCE${DATE:+ on $DATE}"
+  local path applied=false
+  path=$(jq -r .path "$sidecar")
+  [[ $(current_background) == "$(readlink -f "$path")" ]] && applied=true
+  emit "$sidecar" false "$applied"
+}
+
+cmd_apply() {
+  local sidecar path
+  sidecar=$(sidecar_for "$DATE")
+  [[ -n $sidecar ]] || die "no image downloaded yet for $SOURCE${DATE:+ on $DATE}"
+  path=$(jq -r .path "$sidecar")
+  apply_image "$path" || die "could not apply $path"
+  emit "$sidecar" false true
+}
+
+cmd_prune() {
+  prune
+  echo '{"pruned":true}'
+}
+
+cmd_fetch() {
+  local today sidecar path applied=false base_offset
+  today="${DATE:-$(date +%F)}"
+  sidecar="$SOURCE_DIR/$today.json"
+  base_offset=$(( ( $(date -d "$(date +%F)" +%s) - $(date -d "$today" +%s) ) / 86400 ))
+  if [[ $SOURCE == bing ]] && (( base_offset > 7 )); then
+    die "Bing only keeps the last 8 days; $today is $base_offset days ago"
+  fi
+
+  if (( ! FORCE )) && [[ -f $sidecar ]]; then
+    path=$(jq -r .path "$sidecar")
+    if [[ -f $path ]]; then
+      if (( APPLY )) && [[ $(current_background) != "$(readlink -f "$path")" ]]; then
+        apply_image "$path" && applied=true
+      fi
+      emit "$sidecar" false "$applied"
+      return 0
+    fi
+  fi
+
+  # Try the day asked for, then walk back a few days: a source may not have
+  # published yet in this timezone, or that day's picture may be a video.
+  local k offset date found=0
+  for k in 0 1 2 3; do
+    date=$(date -d "$today -$k day" +%F)
+    offset=$((base_offset + k))
+    [[ $SOURCE == bing ]] && (( offset > 7 )) && break
+    if "source_$SOURCE" "$date" "$offset"; then
+      found=1
+      break
+    fi
+  done
+  (( found )) || die "no usable image from $SOURCE for $today or the three days before"
+
+  local ext tmp
+  ext="${META_URL##*.}"; ext="${ext%%\?*}"; ext="${ext,,}"
+  case "$ext" in jpg | jpeg | png | webp) ;; *) ext=jpg ;; esac
+  path="$SOURCE_DIR/$today.$ext"
+  tmp=$(mktemp "$SOURCE_DIR/.download.XXXXXX")
+  if ! curl -fsSL --max-time 120 -A "$UA" -o "$tmp" "$META_URL"; then
+    rm -f "$tmp"
+    die "download failed: $META_URL"
+  fi
+  if ! file -b --mime-type "$tmp" | grep -q '^image/'; then
+    rm -f "$tmp"
+    die "downloaded file is not an image: $META_URL"
+  fi
+  mv -f "$tmp" "$path"
+  chmod 644 "$path"
+
+  jq -n \
+    --arg source "$SOURCE" \
+    --arg day "$today" \
+    --arg date "$META_DATE" \
+    --arg fetched "$(date -Iseconds)" \
+    --arg path "$path" \
+    --arg url "$META_URL" \
+    --arg title "$META_TITLE" \
+    --arg credit "$META_CREDIT" \
+    --arg link "$META_LINK" \
+    --arg description "$META_DESCRIPTION" \
+    '{source: $source, day: $day, date: $date, fetched: $fetched, path: $path, url: $url, title: $title, credit: $credit, link: $link, description: $description}' \
+    >"$sidecar"
+
+  link_into_theme "$path"
+  prune
+  if (( APPLY )); then
+    apply_image "$path" && applied=true
+  fi
+  emit "$sidecar" true "$applied"
+}
+
+"cmd_$COMMAND"
