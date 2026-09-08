@@ -23,10 +23,15 @@
 #   --force                        refetch even if today's image is on disk
 #
 # Prints one JSON object on stdout; diagnostics go to stderr. Exit 0 on success.
+#
+# Provider responses are treated as untrusted: every transfer is capped in
+# bytes and time, image URLs must sit on the provider's own hosts over HTTPS
+# with no redirects, and a downloaded image must decode to sane dimensions
+# before it is kept. See test/run.sh for the cases this is checked against.
 
 set -uo pipefail
 
-VERSION="0.1.0"
+VERSION="0.3.1"
 UA="omarchy-daily-background/$VERSION (+https://github.com/dovijoel/omarchy-daily-background)"
 
 SOURCE="${OMARCHY_DAILY_BACKGROUND_SOURCE:-bing}"
@@ -41,12 +46,62 @@ FORCE=0
 DATE=""
 COMMAND="fetch"
 
+# Transfer and image limits. Bing UHD is ~4 MB and the largest APOD images
+# are a few tens of MB; the pixel cap matches what a 4K wallpaper needs many
+# times over while keeping decode cost in the shell bounded.
+JSON_MAX_BYTES="${OMARCHY_DAILY_BACKGROUND_JSON_MAX_BYTES:-2097152}"     # 2 MiB
+IMAGE_MAX_BYTES="${OMARCHY_DAILY_BACKGROUND_IMAGE_MAX_BYTES:-67108864}"  # 64 MiB
+IMAGE_MAX_PIXELS=40000000
+IMAGE_MAX_SIDE=16384
+HTTP_TIMEOUT="${OMARCHY_DAILY_BACKGROUND_TIMEOUT:-20}"
+IMAGE_TIMEOUT="${OMARCHY_DAILY_BACKGROUND_IMAGE_TIMEOUT:-120}"
+
+# Provider endpoints and the only hosts an image may be fetched from.
+API_BING="https://www.bing.com/HPImageArchive.aspx"
+IMG_BING="https://www.bing.com"
+API_COMMONS="https://commons.wikimedia.org/w/api.php"
+API_NASA="https://api.nasa.gov/planetary/apod"
+ALLOWED_HOSTS_bing="www.bing.com bing.com"
+ALLOWED_HOSTS_wikimedia="upload.wikimedia.org thumb.wikimedia.org commons.wikimedia.org"
+ALLOWED_HOSTS_nasa="apod.nasa.gov api.nasa.gov"
+PROTO="=https"
+
+# Test hook: point every endpoint at a local server (test/run.sh). Only that
+# server's host is then allowed, and plain http is accepted for it.
+TEST_BASE="${OMARCHY_DAILY_BACKGROUND_TEST_BASE:-}"
+
 STATE_DIR="$HOME/.local/state/omarchy/current"
 USER_BACKGROUNDS="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/backgrounds"
+
+TMP_FILES=()
+cleanup() { (( ${#TMP_FILES[@]} )) && rm -f "${TMP_FILES[@]}"; }
+trap cleanup EXIT
 
 die() {
   echo "omarchy-daily-background: $*" >&2
   exit 1
+}
+
+url_host() {
+  # url_host <url> -> lowercase host, or nothing if the URL is not plain
+  # scheme://host[:port]/... (userinfo, odd characters and the like fail).
+  local url="${1,,}"
+  [[ $url =~ ^https?://([a-z0-9.-]+)(:[0-9]+)?([/?#]|$) ]] || return 1
+  echo "${BASH_REMATCH[1]}"
+}
+
+url_allowed() {
+  # url_allowed <url> <provider>: https (http only for the test server) and a host on the provider's list.
+  local url="$1" provider="$2" host allowed list
+  host=$(url_host "$url") || return 1
+  if [[ -z $TEST_BASE ]]; then
+    [[ ${url,,} == https://* ]] || return 1
+  fi
+  list="ALLOWED_HOSTS_$provider"
+  for allowed in ${!list}; do
+    [[ $host == "$allowed" ]] && return 0
+  done
+  return 1
 }
 
 usage() {
@@ -91,18 +146,84 @@ if [[ -n $DATE ]]; then
   [[ $DATE > $(date +%F) ]] && die "--date cannot be in the future"
 fi
 
-for tool in curl jq; do
+for tool in curl jq file; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
+
+if [[ -n $TEST_BASE ]]; then
+  test_host=$(url_host "$TEST_BASE") || die "OMARCHY_DAILY_BACKGROUND_TEST_BASE must be an http(s) URL"
+  API_BING="$TEST_BASE/bing/HPImageArchive.aspx"
+  IMG_BING="$TEST_BASE/bing"
+  API_COMMONS="$TEST_BASE/commons/api.php"
+  API_NASA="$TEST_BASE/nasa/apod"
+  ALLOWED_HOSTS_bing="$test_host"
+  ALLOWED_HOSTS_wikimedia="$test_host"
+  ALLOWED_HOSTS_nasa="$test_host"
+  PROTO="=http,https"
+fi
 
 SOURCE_DIR="$DATA_DIR/$SOURCE"
 mkdir -p "$SOURCE_DIR" || die "cannot create $SOURCE_DIR"
 
 # ------------------------------------------------------------------ helpers
 
+http_get() {
+  # http_get <url> <out-file> <max-bytes> <timeout>
+  # One request, no redirects, HTTPS only (outside tests), capped in time and
+  # bytes. The byte cap is enforced on the wire by head(1) closing the pipe,
+  # so a chunked or lying Content-Length cannot exceed it; --max-filesize
+  # rejects an honest oversized Content-Length before any body is read. On
+  # any failure the output file is removed.
+  local url="$1" out="$2" max="$3" timeout="$4" headers status size
+  headers=$(mktemp) || return 1
+  TMP_FILES+=("$headers")
+  curl -sS --proto "$PROTO" --max-redirs 0 --max-time "$timeout" --max-filesize "$max" \
+    -A "$UA" -D "$headers" "$url" 2>/dev/null | head -c "$((max + 1))" >"$out"
+  local rc=$?
+  status=$(awk 'toupper($1) ~ /^HTTP\// { code = $2 } END { print code }' "$headers")
+  rm -f "$headers"
+  size=$(stat -c %s "$out" 2>/dev/null || echo 0)
+  if (( rc != 0 )) || [[ $status != 200 ]] || (( size > max )); then
+    rm -f "$out"
+    return 1
+  fi
+  return 0
+}
+
 http_json() {
-  # http_json <url> [curl args...]  -> body on stdout, non-zero on failure
-  curl -fsSL --max-time 20 -A "$UA" "$@"
+  # http_json <url> -> JSON body on stdout, non-zero on failure or non-JSON
+  local url="$1" tmp
+  tmp=$(mktemp) || return 1
+  TMP_FILES+=("$tmp")
+  http_get "$url" "$tmp" "$JSON_MAX_BYTES" "$HTTP_TIMEOUT" || return 1
+  jq -e . "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; return 1; }
+  cat "$tmp"
+  rm -f "$tmp"
+}
+
+image_dimensions() {
+  # image_dimensions <file> -> "W H" from the header only, or nothing.
+  local dims
+  if command -v identify >/dev/null; then
+    dims=$(identify -ping -format '%w %h' "$1[0]" 2>/dev/null | head -n1)
+  else
+    dims=$(file -b "$1" | grep -oE '[0-9]+ ?x ?[0-9]+' | head -n1 | tr -d ' ' | tr x ' ')
+  fi
+  [[ $dims =~ ^[0-9]+\ [0-9]+$ ]] && echo "$dims"
+}
+
+image_sane() {
+  # image_sane <file>: an image/* MIME type and dimensions within bounds.
+  local mime w h
+  mime=$(file -b --mime-type "$1")
+  case "$mime" in image/jpeg | image/png | image/webp) ;; *) echo "not an image ($mime)" >&2; return 1 ;; esac
+  read -r w h < <(image_dimensions "$1")
+  if [[ -z ${w:-} || -z ${h:-} ]]; then echo "image dimensions unreadable" >&2; return 1; fi
+  if (( w < 1 || h < 1 || w > IMAGE_MAX_SIDE || h > IMAGE_MAX_SIDE || w * h > IMAGE_MAX_PIXELS )); then
+    echo "image dimensions out of bounds (${w}x${h})" >&2
+    return 1
+  fi
+  return 0
 }
 
 strip_html() {
@@ -131,7 +252,7 @@ META_URL="" META_TITLE="" META_CREDIT="" META_LINK="" META_DATE="" META_DESCRIPT
 
 source_bing() {
   local date="$1" offset="$2" body
-  body=$(http_json "https://www.bing.com/HPImageArchive.aspx?format=js&idx=$offset&n=1&mkt=$MARKET") || return 1
+  body=$(http_json "$API_BING?format=js&idx=$offset&n=1&mkt=$MARKET") || return 1
   local urlbase title copyright link startdate
   urlbase=$(jq -r '.images[0].urlbase // empty' <<<"$body")
   [[ -n $urlbase ]] || return 1
@@ -144,7 +265,7 @@ source_bing() {
   if [[ -z $title || $title == "Info" ]]; then
     title="${copyright%% (©*}"
   fi
-  META_URL="https://www.bing.com${urlbase}_${RESOLUTION}.jpg"
+  META_URL="${IMG_BING}${urlbase}_${RESOLUTION}.jpg"
   META_TITLE="$title"
   META_CREDIT="${copyright##*(}"; META_CREDIT="${META_CREDIT%)}"
   META_LINK="$link"
@@ -156,12 +277,12 @@ source_bing() {
 
 source_wikimedia() {
   local date="$1" body file info mime
-  body=$(http_json "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=images&titles=Template:Potd/$date") || return 1
+  body=$(http_json "$API_COMMONS?action=query&format=json&formatversion=2&prop=images&titles=Template:Potd/$date") || return 1
   file=$(jq -r '.query.pages[0].images[0].title // empty' <<<"$body")
   [[ -n $file ]] || return 1
   local encoded
   encoded=$(jq -rn --arg f "$file" '$f | @uri')
-  info=$(http_json "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiurlwidth=$(pixel_width)&titles=$encoded") || return 1
+  info=$(http_json "$API_COMMONS?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiurlwidth=$(pixel_width)&titles=$encoded") || return 1
   mime=$(jq -r '.query.pages[0].imageinfo[0].mime // empty' <<<"$info")
   case "$mime" in image/jpeg | image/png | image/webp) ;; *) return 1 ;; esac
   META_URL=$(jq -r '.query.pages[0].imageinfo[0].thumburl // .query.pages[0].imageinfo[0].url // empty' <<<"$info")
@@ -180,7 +301,7 @@ source_wikimedia() {
 
 source_nasa() {
   local date="$1" body media
-  body=$(http_json "https://api.nasa.gov/planetary/apod?api_key=$NASA_KEY&date=$date") || return 1
+  body=$(http_json "$API_NASA?api_key=$NASA_KEY&date=$date") || return 1
   media=$(jq -r '.media_type // empty' <<<"$body")
   [[ $media == image ]] || return 1
   if [[ $RESOLUTION == UHD ]]; then
@@ -325,20 +446,17 @@ cmd_fetch() {
     fi
   done
   (( found )) || die "no usable image from $SOURCE for $today or the three days before"
+  url_allowed "$META_URL" "$SOURCE" || die "refusing image URL off the $SOURCE host list: $META_URL"
 
   local ext tmp
   ext="${META_URL##*.}"; ext="${ext%%\?*}"; ext="${ext,,}"
   case "$ext" in jpg | jpeg | png | webp) ;; *) ext=jpg ;; esac
   path="$SOURCE_DIR/$today.$ext"
   tmp=$(mktemp "$SOURCE_DIR/.download.XXXXXX")
-  if ! curl -fsSL --max-time 120 -A "$UA" -o "$tmp" "$META_URL"; then
-    rm -f "$tmp"
-    die "download failed: $META_URL"
-  fi
-  if ! file -b --mime-type "$tmp" | grep -q '^image/'; then
-    rm -f "$tmp"
-    die "downloaded file is not an image: $META_URL"
-  fi
+  TMP_FILES+=("$tmp")
+  http_get "$META_URL" "$tmp" "$IMAGE_MAX_BYTES" "$IMAGE_TIMEOUT" ||
+    die "download failed, timed out or exceeded $IMAGE_MAX_BYTES bytes: $META_URL"
+  image_sane "$tmp" || { rm -f "$tmp"; die "rejected image: $META_URL"; }
   mv -f "$tmp" "$path"
   chmod 644 "$path"
 

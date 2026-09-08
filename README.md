@@ -182,10 +182,33 @@ It prints one JSON object describing the picture (`title`, `credit`, `link`,
 - Failures back off exponentially (2, 4, 8 ... minutes) up to the check
   interval, so a machine that wakes without a network catches up quietly.
 
+## Untrusted input
+
+The providers' replies are treated as hostile. The fetcher:
+
+- caps every API reply at 2 MiB and every image at 64 MiB, enforced on the
+  wire (a chunked or mislabelled response is cut off at the cap, not merely
+  checked afterwards), with a 20 s / 120 s time limit;
+- fetches images over HTTPS only, follows no redirects, and refuses any image
+  URL whose host is not on the provider's own list (`bing.com`,
+  `upload.wikimedia.org` / `thumb.wikimedia.org` / `commons.wikimedia.org`,
+  `apod.nasa.gov`);
+- keeps a download only if `file` reports JPEG, PNG or WebP and the header
+  (read with `identify -ping`, no decode) gives dimensions of at most 16384
+  a side and 40 megapixels;
+- removes partial or rejected files before anything else can see them.
+
+`test/run.sh` starts a local provider that misbehaves on purpose (stalled,
+chunked, gzip-encoded, redirected, oversized and absurdly large responses,
+off-list hosts, non-images) and checks that every one is rejected and leaves
+nothing on disk. It needs python3 and ImageMagick. The
+`OMARCHY_DAILY_BACKGROUND_TEST_BASE` variable it uses is the only way to
+point the fetcher anywhere but the real providers.
+
 ## Requirements
 
-`curl`, `jq` and `file`, all present on a stock Omarchy install. Nothing
-under `/usr/share/omarchy` is touched.
+`curl`, `jq`, `file` and ImageMagick's `identify`, all present on a stock
+Omarchy install. Nothing under `/usr/share/omarchy` is touched.
 
 ## Licence
 
