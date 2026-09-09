@@ -16,7 +16,8 @@
 #   --market <mkt>                 [OMARCHY_DAILY_BACKGROUND_MARKET]     Bing market, default en-US
 #   --resolution <res>             [OMARCHY_DAILY_BACKGROUND_RESOLUTION] UHD (default), 1920x1200, 1920x1080
 #   --keep-days <n>                [OMARCHY_DAILY_BACKGROUND_KEEP_DAYS]  default 14
-#   --nasa-key <key>               [OMARCHY_DAILY_BACKGROUND_NASA_KEY]   default DEMO_KEY
+#   --nasa-key-stdin               read the NASA API key as the first line of stdin (default DEMO_KEY)
+#   --nasa-key-file <path>         read the NASA API key from an owner-only file
 #   --dir <path>                   [OMARCHY_DAILY_BACKGROUND_DIR]        default ~/.local/share/omarchy-daily-background
 #   --no-apply                     download only
 #   --no-link                      do not link the image into the theme's background folder
@@ -27,18 +28,22 @@
 # Provider responses are treated as untrusted: every transfer is capped in
 # bytes and time, image URLs must sit on the provider's own hosts over HTTPS
 # with no redirects, and a downloaded image must decode to sane dimensions
-# before it is kept. See test/run.sh for the cases this is checked against.
+# before it is kept. The NASA API key never appears in any argv: it arrives
+# on stdin or from a file, and curl receives its URL through a config on
+# stdin. See test/run.sh for the cases this is checked against.
 
 set -uo pipefail
 
-VERSION="0.3.1"
+VERSION="0.3.2"
 UA="omarchy-daily-background/$VERSION (+https://github.com/dovijoel/omarchy-daily-background)"
 
 SOURCE="${OMARCHY_DAILY_BACKGROUND_SOURCE:-bing}"
 MARKET="${OMARCHY_DAILY_BACKGROUND_MARKET:-en-US}"
 RESOLUTION="${OMARCHY_DAILY_BACKGROUND_RESOLUTION:-UHD}"
 KEEP_DAYS="${OMARCHY_DAILY_BACKGROUND_KEEP_DAYS:-14}"
-NASA_KEY="${OMARCHY_DAILY_BACKGROUND_NASA_KEY:-DEMO_KEY}"
+NASA_KEY="DEMO_KEY"
+NASA_KEY_STDIN=0
+NASA_KEY_FILE=""
 DATA_DIR="${OMARCHY_DAILY_BACKGROUND_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-daily-background}"
 APPLY=1
 LINK=1
@@ -123,8 +128,10 @@ while (( $# > 0 )); do
     --resolution=*) RESOLUTION="${1#*=}"; shift ;;
     --keep-days) KEEP_DAYS="${2:-}"; shift 2 ;;
     --keep-days=*) KEEP_DAYS="${1#*=}"; shift ;;
-    --nasa-key) NASA_KEY="${2:-}"; shift 2 ;;
-    --nasa-key=*) NASA_KEY="${1#*=}"; shift ;;
+    --nasa-key-stdin) NASA_KEY_STDIN=1; shift ;;
+    --nasa-key-file) NASA_KEY_FILE="${2:-}"; shift 2 ;;
+    --nasa-key-file=*) NASA_KEY_FILE="${1#*=}"; shift ;;
+    --nasa-key | --nasa-key=*) die "--nasa-key is not accepted (it would expose the key in argv); use --nasa-key-stdin or --nasa-key-file" ;;
     --date) DATE="${2:-}"; shift 2 ;;
     --date=*) DATE="${1#*=}"; shift ;;
     --dir) DATA_DIR="${2:-}"; shift 2 ;;
@@ -150,6 +157,19 @@ for tool in curl jq file; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
 
+# The key is read before anything else so a caller writing it to our stdin
+# is never left blocked, and it is trimmed to one line.
+if (( NASA_KEY_STDIN )); then
+  IFS= read -r NASA_KEY || true
+  NASA_KEY="${NASA_KEY%$'\r'}"
+elif [[ -n $NASA_KEY_FILE ]]; then
+  [[ -f $NASA_KEY_FILE ]] || die "no such key file: $NASA_KEY_FILE"
+  IFS= read -r NASA_KEY <"$NASA_KEY_FILE" || true
+  NASA_KEY="${NASA_KEY%$'\r'}"
+fi
+[[ -n $NASA_KEY ]] || NASA_KEY="DEMO_KEY"
+[[ $NASA_KEY =~ ^[A-Za-z0-9_-]+$ ]] || die "NASA API key has unexpected characters"
+
 if [[ -n $TEST_BASE ]]; then
   test_host=$(url_host "$TEST_BASE") || die "OMARCHY_DAILY_BACKGROUND_TEST_BASE must be an http(s) URL"
   API_BING="$TEST_BASE/bing/HPImageArchive.aspx"
@@ -174,11 +194,15 @@ http_get() {
   # so a chunked or lying Content-Length cannot exceed it; --max-filesize
   # rejects an honest oversized Content-Length before any body is read. On
   # any failure the output file is removed.
-  local url="$1" out="$2" max="$3" timeout="$4" headers status size
+  # The URL reaches curl through a config document on its stdin rather than
+  # argv, so a query string carrying a credential is not visible in
+  # /proc/<pid>/cmdline.
+  local url="$1" out="$2" max="$3" timeout="$4" headers status size config
   headers=$(mktemp) || return 1
   TMP_FILES+=("$headers")
+  config="url = \"${url//\"/%22}\""
   curl -sS --proto "$PROTO" --max-redirs 0 --max-time "$timeout" --max-filesize "$max" \
-    -A "$UA" -D "$headers" "$url" 2>/dev/null | head -c "$((max + 1))" >"$out"
+    -A "$UA" -D "$headers" -K - <<<"$config" 2>/dev/null | head -c "$((max + 1))" >"$out"
   local rc=$?
   status=$(awk 'toupper($1) ~ /^HTTP\// { code = $2 } END { print code }' "$headers")
   rm -f "$headers"

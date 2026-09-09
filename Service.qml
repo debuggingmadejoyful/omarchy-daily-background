@@ -19,13 +19,15 @@ Item {
 
   // ------------------------------------------------------------- settings
 
-  // The plugin's entry lives in the bar layout when the widget is in the bar,
-  // otherwise in the top-level plugins array (service only). Same lookup
-  // order as shell.updateEntryInline, so reads and writes agree.
+  // The plugin's entry lives in the bar layout when the widget is in the bar.
+  // The host hands third-party plugins a detached copy of the bar config on
+  // `shell.barConfig` and reassigns it whenever shell.json changes, so this
+  // binding follows edits made in the popup, with `omarchy bar set`, or by
+  // hand. Without a widget in the bar the entry sits in the top-level
+  // `plugins` array, which the host does not expose; for that case the file
+  // itself is watched (fallbackEntry). Same lookup order as updateEntryInline.
   readonly property var settings: {
-    var config = shell && shell.shellConfig ? shell.shellConfig : null
-    if (!config) return ({})
-    var layout = config.bar && config.bar.layout ? config.bar.layout : null
+    var layout = shell && shell.barConfig && shell.barConfig.layout ? shell.barConfig.layout : null
     var sections = ["left", "center", "right"]
     for (var s = 0; s < sections.length; s++) {
       var arr = layout && Array.isArray(layout[sections[s]]) ? layout[sections[s]] : []
@@ -33,11 +35,34 @@ Item {
         if (arr[i] && arr[i].id === pluginId) return arr[i]
       }
     }
-    var list = Array.isArray(config.plugins) ? config.plugins : []
-    for (var j = 0; j < list.length; j++) {
-      if (list[j] && list[j].id === pluginId) return list[j]
+    return fallbackEntry
+  }
+
+  property var fallbackEntry: ({})
+  readonly property string shellConfigPath: (Quickshell.env("XDG_CONFIG_HOME") || (home + "/.config")) + "/omarchy/shell.json"
+
+  function readFallbackEntry() {
+    var found = ({})
+    try {
+      var config = JSON.parse(configFile.text() || "{}")
+      var list = config && Array.isArray(config.plugins) ? config.plugins : []
+      for (var j = 0; j < list.length; j++) {
+        if (list[j] && list[j].id === pluginId) { found = list[j]; break }
+      }
+    } catch (e) {
+      // A half-written or absent file: keep whatever we had.
+      return
     }
-    return ({})
+    if (JSON.stringify(found) !== JSON.stringify(fallbackEntry)) fallbackEntry = found
+  }
+
+  FileView {
+    id: configFile
+    path: root.shellConfigPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.readFallbackEntry()
+    onFileChanged: reload()
   }
 
   readonly property var providers: ["bing", "wikimedia", "nasa"]
@@ -99,14 +124,16 @@ Item {
     return decodeURIComponent(Qt.resolvedUrl("bin/omarchy-daily-background").toString().replace(/^file:\/\//, ""))
   }
 
+  // The NASA key is never put in argv: for that provider the helper reads
+  // it from stdin, written by fetchProc.onStarted.
   function baseArgs() {
     var args = [
       "--source", provider,
       "--market", market,
       "--resolution", resolution,
-      "--keep-days", String(keepDays),
-      "--nasa-key", nasaApiKey
+      "--keep-days", String(keepDays)
     ]
+    if (provider === "nasa") args.push("--nasa-key-stdin")
     if (!linkIntoTheme) args.push("--no-link")
     return args
   }
@@ -123,9 +150,10 @@ Item {
     }
     extra = extra || []
     var dateIndex = extra.indexOf("--date")
-    activeRequest = { command: command, date: dateIndex >= 0 ? extra[dateIndex + 1] : "" }
+    activeRequest = { command: command, date: dateIndex >= 0 ? extra[dateIndex + 1] : "", needsKey: provider === "nasa" }
     var cmd = [scriptPath(), command].concat(baseArgs()).concat(extra)
     fetchProc.command = cmd
+    fetchProc.stdinEnabled = activeRequest.needsKey
     fetchProc.running = true
     return true
   }
@@ -168,7 +196,8 @@ Item {
 
   function loadHistory() {
     if (historyProc.running) return
-    historyProc.command = [scriptPath(), "history"].concat(baseArgs())
+    // history never talks to a provider, so it gets no key flag.
+    historyProc.command = [scriptPath(), "history"].concat(baseArgs().filter(function(a) { return a !== "--nasa-key-stdin" }))
     historyProc.running = true
   }
 
@@ -227,6 +256,7 @@ Item {
     id: fetchProc
     property string output: ""
     property string errors: ""
+    onStarted: if (root.activeRequest && root.activeRequest.needsKey) write(root.nasaApiKey + "\n")
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: fetchProc.output = text

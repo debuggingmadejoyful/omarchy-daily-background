@@ -107,7 +107,7 @@ form show these as a form too. The full entry:
 | `notify` | `true` | Show a notification with the title and credit when a new picture arrives |
 | `reapplyOnThemeChange` | `true` | `omarchy theme set` resets the background to the theme's own; put the daily picture back a few seconds later |
 | `linkIntoTheme` | `true` | Link each download into `~/.config/omarchy/backgrounds/<theme>/` so it shows up in the background switcher and `omarchy theme bg next` |
-| `nasaApiKey` | `DEMO_KEY` | Your api.nasa.gov key |
+| `nasaApiKey` | `DEMO_KEY` | Your api.nasa.gov key. It is handed to the fetcher on stdin and to curl through a config on stdin, so it never appears in any process's arguments. |
 | `paused` | `false` | Stop fetching and re-applying without disabling the plugin |
 
 ### Service only
@@ -162,11 +162,15 @@ works without the shell plugin, for a cron job or a hook:
 ~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background fetch --source nasa
 ~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background fetch --source nasa --date 2000-01-01
 ~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background history --source nasa
+printf '%s\n' "$NASA_KEY" | ~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background fetch --source nasa --nasa-key-stdin
 ~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background --help
 ```
 
 It prints one JSON object describing the picture (`title`, `credit`, `link`,
-`path`, and whether it was `fresh` and `applied`).
+`path`, and whether it was `fresh` and `applied`). A NASA key is read from
+stdin (`--nasa-key-stdin`) or an owner-only file (`--nasa-key-file`); there is
+deliberately no `--nasa-key <key>` option and no environment variable, because
+both are readable by any process running as you.
 
 ## How it works
 
@@ -196,12 +200,16 @@ The providers' replies are treated as hostile. The fetcher:
 - keeps a download only if `file` reports JPEG, PNG or WebP and the header
   (read with `identify -ping`, no decode) gives dimensions of at most 16384
   a side and 40 megapixels;
-- removes partial or rejected files before anything else can see them.
+- removes partial or rejected files before anything else can see them;
+- keeps the NASA API key out of every argv: the shell service writes it to
+  the fetcher's stdin, and the fetcher gives curl its URL through a config
+  document on stdin rather than on the command line.
 
 `test/run.sh` starts a local provider that misbehaves on purpose (stalled,
 chunked, gzip-encoded, redirected, oversized and absurdly large responses,
 off-list hosts, non-images) and checks that every one is rejected and leaves
-nothing on disk. It needs python3 and ImageMagick. The
+nothing on disk. It also scans every readable process's arguments and
+environment during a NASA fetch to confirm the key is not there. It needs python3 and ImageMagick. The
 `OMARCHY_DAILY_BACKGROUND_TEST_BASE` variable it uses is the only way to
 point the fetcher anywhere but the real providers.
 

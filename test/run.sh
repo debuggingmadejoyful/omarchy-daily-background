@@ -107,6 +107,31 @@ echo "Image content"
 expect_reject image-huge-dims nasa
 expect_reject image-not-image bing
 
+echo "Credential secrecy"
+# While a NASA fetch is stalled mid-request, no process on the machine that
+# we can inspect may show the key in its argv or environment: not the helper,
+# not curl. The pattern is passed to grep through a file so grep's own argv
+# does not trip the check.
+export OMARCHY_DAILY_BACKGROUND_TEST_BASE="http://127.0.0.1:$port/image-stalled"
+dir="$work/data/secrecy"
+secret="TESTSECRET9f3c2e7d$RANDOM"
+printf '%s\n' "$secret" >"$work/secret.txt"
+( printf '%s\n' "$secret" | "$bin" fetch --source nasa --nasa-key-stdin --no-apply --no-link --dir "$dir" >/dev/null 2>&1 ) &
+secrecy_pid=$!
+sleep 1.5
+leaks=$(grep -laf "$work/secret.txt" /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | grep -v "^/proc/$$/" || true)
+wait "$secrecy_pid" || true
+if [[ -z $leaks ]]; then
+  echo "  ok    key absent from every readable argv and environment"; pass=$((pass + 1))
+else
+  echo "  FAIL  key visible in: $leaks"; fail=$((fail + 1))
+fi
+if "$bin" fetch --source nasa --nasa-key "$secret" --no-apply --dir "$dir" >/dev/null 2>&1; then
+  echo "  FAIL  --nasa-key on argv was accepted"; fail=$((fail + 1))
+else
+  echo "  ok    --nasa-key on argv refused"; pass=$((pass + 1))
+fi
+
 echo "URL allowlist (no server involved)"
 export OMARCHY_DAILY_BACKGROUND_TEST_BASE=""
 dir="$work/data/allowlist"
