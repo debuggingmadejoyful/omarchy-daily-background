@@ -13,7 +13,7 @@ no menu entries, no install script. Enable it and forget about it.
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/dovijoel/omarchy-daily-background --enable
+omarchy plugin add https://github.com/debuggingmadejoyful/omarchy-daily-background --enable
 ```
 
 Within a few seconds the current day's picture is downloaded and set, and a

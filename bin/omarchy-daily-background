@@ -35,7 +35,7 @@
 set -uo pipefail
 
 VERSION="0.3.2"
-UA="omarchy-daily-background/$VERSION (+https://github.com/dovijoel/omarchy-daily-background)"
+UA="omarchy-daily-background/$VERSION (+https://github.com/debuggingmadejoyful/omarchy-daily-background)"
 
 SOURCE="${OMARCHY_DAILY_BACKGROUND_SOURCE:-bing}"
 MARKET="${OMARCHY_DAILY_BACKGROUND_MARKET:-en-US}"
