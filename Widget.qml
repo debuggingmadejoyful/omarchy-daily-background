@@ -10,9 +10,9 @@ import qs.Ui
 // All state lives in Service.qml; this widget only reads it and calls it.
 BarWidget {
   id: root
-  moduleName: "dovijoel.daily-background"
+  moduleName: "debuggingmadejoyful.daily-background"
 
-  readonly property var service: bar?.shell?.serviceFor("dovijoel.daily-background")
+  readonly property var service: bar?.shell?.serviceFor("debuggingmadejoyful.daily-background")
   readonly property var current: service ? service.current : null
   readonly property bool paused: service ? service.paused : false
   readonly property bool running: service ? service.running : false

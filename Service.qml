@@ -13,7 +13,7 @@ Item {
   // Injected by omarchy-shell (the service loader).
   property var shell: null
 
-  readonly property string pluginId: "dovijoel.daily-background"
+  readonly property string pluginId: "debuggingmadejoyful.daily-background"
   readonly property string home: Quickshell.env("HOME")
   readonly property string themeNameFile: home + "/.local/state/omarchy/current/theme.name"
 

@@ -20,12 +20,26 @@ Within a few seconds the current day's picture is downloaded and set, and a
 pill appears in the right section of the bar. A notification shows the title
 and credit each time a new picture arrives.
 
-Move the pill with `omarchy bar move dovijoel.daily-background --section center`.
+Move the pill with `omarchy bar move debuggingmadejoyful.daily-background --section center`.
 If you would rather have no pill at all, see [Service only](#service-only).
 
-To remove it: `omarchy plugin remove dovijoel.daily-background`. Downloaded
+To remove it: `omarchy plugin remove debuggingmadejoyful.daily-background`. Downloaded
 pictures stay in `~/.local/share/omarchy-daily-background/` until you delete
 that folder.
+
+## Upgrading from 0.3
+
+The plugin id changed from `dovijoel.daily-background` to
+`debuggingmadejoyful.daily-background`. Remove the old plugin and add the new
+one:
+
+```bash
+omarchy plugin remove dovijoel.daily-background
+omarchy plugin add https://github.com/debuggingmadejoyful/omarchy-daily-background --enable
+```
+
+Downloaded images are kept. Settings stored under the old id, including a bar
+entry, need the new id. The NASA key setting is gone.
 
 ## Sources
 
@@ -65,9 +79,9 @@ hot-reload on save. With the pill in the bar that entry is in the bar layout,
 and the easiest way to change a value is:
 
 ```bash
-omarchy bar set dovijoel.daily-background provider nasa
-omarchy bar set dovijoel.daily-background market en-ZA
-omarchy bar set dovijoel.daily-background notify false --json
+omarchy bar set debuggingmadejoyful.daily-background provider nasa
+omarchy bar set debuggingmadejoyful.daily-background market en-ZA
+omarchy bar set debuggingmadejoyful.daily-background notify false --json
 ```
 
 The manifest declares a settings schema, so shells with a widget settings
@@ -79,7 +93,7 @@ form show these as a form too. The full entry:
     "layout": {
       "right": [
         {
-          "id": "dovijoel.daily-background",
+          "id": "debuggingmadejoyful.daily-background",
       "provider": "bing",
       "market": "en-US",
       "resolution": "UHD",
@@ -117,7 +131,7 @@ in the top-level `plugins` array instead:
 ```json
 {
   "plugins": [
-    { "id": "dovijoel.daily-background", "provider": "bing" }
+    { "id": "debuggingmadejoyful.daily-background", "provider": "bing" }
   ]
 }
 ```
@@ -142,7 +156,7 @@ omarchy-shell daily-background select 2026-09-01   # show a downloaded day
 omarchy-shell daily-background day 2026-09-01      # download a day and show it
 omarchy-shell daily-background older      # the day before the oldest download
 omarchy-shell daily-background today      # back to today's picture
-omarchy-shell shell toggle dovijoel.daily-background   # open or close the card
+omarchy-shell shell toggle debuggingmadejoyful.daily-background   # open or close the card
 ```
 
 For example, in `bindings.lua`:
@@ -157,10 +171,10 @@ o.bind("SUPER + SHIFT + B", "Refresh daily background", "omarchy-shell daily-bac
 works without the shell plugin, for a cron job or a hook:
 
 ```bash
-~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background fetch --source nasa
-~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background fetch --source nasa --date 2026-11-30
-~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background history --source nasa
-~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background --help
+~/.config/omarchy/plugins/debuggingmadejoyful.daily-background/bin/omarchy-daily-background fetch --source nasa
+~/.config/omarchy/plugins/debuggingmadejoyful.daily-background/bin/omarchy-daily-background fetch --source nasa --date 2026-11-30
+~/.config/omarchy/plugins/debuggingmadejoyful.daily-background/bin/omarchy-daily-background history --source nasa
+~/.config/omarchy/plugins/debuggingmadejoyful.daily-background/bin/omarchy-daily-background --help
 ```
 
 It prints one JSON object describing the picture (`title`, `credit`, `link`,
