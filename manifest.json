@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "dovijoel.daily-background",
   "name": "Daily Background",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "author": "Dovi Joel",
   "license": "MIT",
   "description": "A new desktop background every day from Bing, Wikimedia Commons or NASA's Astronomy Picture of the Day, re-applied after theme changes, with a bar pill showing today's picture.",
@@ -35,7 +35,6 @@
       "notify": true,
       "reapplyOnThemeChange": true,
       "linkIntoTheme": true,
-      "nasaApiKey": "DEMO_KEY",
       "paused": false
     },
     "schema": [
@@ -106,13 +105,6 @@
         "label": "Show downloads in the background switcher",
         "defaultValue": true,
         "description": "Links each download into the current theme's background folder."
-      },
-      {
-        "key": "nasaApiKey",
-        "type": "string",
-        "label": "NASA API key",
-        "defaultValue": "DEMO_KEY",
-        "description": "Free at api.nasa.gov. DEMO_KEY works but is rate limited."
       },
       {
         "key": "paused",

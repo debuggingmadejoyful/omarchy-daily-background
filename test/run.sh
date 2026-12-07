@@ -90,6 +90,16 @@ expect_ok ok bing
 expect_ok ok wikimedia
 expect_ok ok nasa
 
+echo "NASA entries"
+expect_reject nasa-video nasa
+expect_reject nasa-404 nasa
+expect_ok nasa-html-fields nasa
+if [[ $(jq -r '[.title, .credit, .description] | join("")' <<<"$out") == *"<"* ]]; then
+  echo "  FAIL  markup survived in the nasa-html-fields sidecar"; fail=$((fail + 1))
+else
+  echo "  ok    no markup in title, credit or description"; pass=$((pass + 1))
+fi
+
 echo "Provider JSON"
 expect_reject json-oversized bing
 expect_reject json-stalled nasa
@@ -124,30 +134,16 @@ else
   echo "  ok    no injected URL was requested"; pass=$((pass + 1))
 fi
 
-echo "Credential secrecy"
-# While a NASA fetch is stalled mid-request, no process on the machine that
-# we can inspect may show the key in its argv or environment: not the helper,
-# not curl. The pattern is passed to grep through a file so grep's own argv
-# does not trip the check.
-export OMARCHY_DAILY_BACKGROUND_TEST_BASE="http://127.0.0.1:$port/image-stalled"
-dir="$work/data/secrecy"
-secret="TESTSECRET9f3c2e7d$RANDOM"
-printf '%s\n' "$secret" >"$work/secret.txt"
-( printf '%s\n' "$secret" | "$bin" fetch --source nasa --nasa-key-stdin --no-apply --no-link --dir "$dir" >/dev/null 2>&1 ) &
-secrecy_pid=$!
-sleep 1.5
-leaks=$(grep -laf "$work/secret.txt" /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | grep -v "^/proc/$$/" || true)
-wait "$secrecy_pid" || true
-if [[ -z $leaks ]]; then
-  echo "  ok    key absent from every readable argv and environment"; pass=$((pass + 1))
-else
-  echo "  FAIL  key visible in: $leaks"; fail=$((fail + 1))
-fi
-if "$bin" fetch --source nasa --nasa-key "$secret" --no-apply --dir "$dir" >/dev/null 2>&1; then
-  echo "  FAIL  --nasa-key on argv was accepted"; fail=$((fail + 1))
-else
-  echo "  ok    --nasa-key on argv refused"; pass=$((pass + 1))
-fi
+echo "Removed options"
+export OMARCHY_DAILY_BACKGROUND_TEST_BASE="http://127.0.0.1:$port/ok"
+dir="$work/data/removed"
+for args in "--nasa-key-stdin" "--nasa-key secret"; do
+  if err=$("$bin" fetch --source nasa $args --no-apply --no-link --dir "$dir" 2>&1 </dev/null) || [[ $err != *"unknown option: --nasa-key"* ]]; then
+    echo "  FAIL  $args was not refused as an unknown option: $err"; fail=$((fail + 1))
+  else
+    echo "  ok    $args refused as an unknown option"; pass=$((pass + 1))
+  fi
+done
 
 echo "URL allowlist (no server involved)"
 export OMARCHY_DAILY_BACKGROUND_TEST_BASE=""

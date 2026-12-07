@@ -16,6 +16,9 @@ Serves Bing, Wikimedia Commons and NASA APOD look-alikes under
   image-bad-host        image URL on a host outside the allowlist
   image-huge-dims       small PNG whose header claims 30000x30000
   image-not-image       HTML where an image should be
+  nasa-video            NASA entries whose media_type is video
+  nasa-404              NASA entries missing for every date
+  nasa-html-fields      NASA title, credit and explanation carrying markup
 
 Usage: server.py <path-to-valid.jpg>   (prints the bound port on stdout)
 """
@@ -109,6 +112,8 @@ class Handler(BaseHTTPRequestHandler):
         scenario, provider, rest = parts[0], parts[1], "/".join(parts[2:])
         qs = parse_qs(url.query)
         image_url = self.base(scenario) + "/" + provider + "/image.jpg"
+        if provider == "nasa":
+            image_url += "?w=1824&h=1227&fit=clip"
         if scenario == "image-bad-host":
             image_url = image_url.replace(self.headers["Host"].split(":")[0], "localhost", 1)
         urlbase = "/th?id=OHR.Test"
@@ -125,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, VALID_JPEG, "image/jpeg")
 
         # --- API responses -------------------------------------------------
-        if rest in ("HPImageArchive.aspx", "api.php", "apod"):
+        if rest in ("HPImageArchive.aspx", "api.php") or rest.startswith("apod-basic/"):
             if scenario == "json-oversized":
                 return self.send_chunked_forever("application/json", b'{"images":[{"urlbase":"' + b"A" * 4096, 64 * 1024 * 1024)
             if scenario == "json-stalled":
@@ -147,8 +152,21 @@ class Handler(BaseHTTPRequestHandler):
                     body = {"query": {"pages": [{"images": [{"title": "File:Test.jpg"}]}]}}
                 return self.send(200, json.dumps(body).encode())
             if provider == "nasa":
-                body = {"media_type": "image", "hdurl": image_url, "url": image_url, "title": "Test",
-                        "copyright": "Tester", "explanation": "A test", "date": qs.get("date", ["2026-09-08"])[0]}
+                if scenario == "nasa-404":
+                    return self.send(404, json.dumps({"code": "apod_basic_not_found", "message": "No entry", "data": {"status": 404}}).encode())
+                stamp = rest.split("/")[-1]
+                body = {"date": "20%s-%s-%s" % (stamp[0:2], stamp[2:4], stamp[4:6]), "title": "Test",
+                        "media_type": "video" if scenario == "nasa-video" else "image",
+                        "url": "https://science.nasa.gov/image-article/test/", "hdurl": image_url,
+                        "credit": "<strong>Image Credit:</strong> NASA", "copyright": "Tester",
+                        "explanation": "<strong>Explanation:</strong> A test",
+                        "permalink": "https://science.nasa.gov/image-article/test/"}
+                if scenario == "nasa-html-fields":
+                    hostile = "<img src=x onerror=1><script>"
+                    body["title"] = "Test" + hostile
+                    body["copyright"] = "Tester" + hostile
+                    body["credit"] = "<b>Credit</b>" + hostile
+                    body["explanation"] = "<strong>Explanation:</strong> A test" + hostile
                 return self.send(200, json.dumps(body).encode())
             return self.send(404, b"unknown provider", "text/plain")
 

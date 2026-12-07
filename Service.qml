@@ -79,7 +79,6 @@ Item {
   readonly property bool notify: settings.notify !== undefined ? Boolean(settings.notify) : true
   readonly property bool reapplyOnThemeChange: settings.reapplyOnThemeChange !== undefined ? Boolean(settings.reapplyOnThemeChange) : true
   readonly property bool linkIntoTheme: settings.linkIntoTheme !== undefined ? Boolean(settings.linkIntoTheme) : true
-  readonly property string nasaApiKey: String(settings.nasaApiKey || "DEMO_KEY")
   readonly property bool paused: Boolean(settings.paused)
 
   // -------------------------------------------------------------- state
@@ -124,8 +123,6 @@ Item {
     return decodeURIComponent(Qt.resolvedUrl("bin/omarchy-daily-background").toString().replace(/^file:\/\//, ""))
   }
 
-  // The NASA key is never put in argv: for that provider the helper reads
-  // it from stdin, written by fetchProc.onStarted.
   function baseArgs() {
     var args = [
       "--source", provider,
@@ -133,7 +130,6 @@ Item {
       "--resolution", resolution,
       "--keep-days", String(keepDays)
     ]
-    if (provider === "nasa") args.push("--nasa-key-stdin")
     if (!linkIntoTheme) args.push("--no-link")
     return args
   }
@@ -150,10 +146,9 @@ Item {
     }
     extra = extra || []
     var dateIndex = extra.indexOf("--date")
-    activeRequest = { command: command, date: dateIndex >= 0 ? extra[dateIndex + 1] : "", needsKey: provider === "nasa" }
+    activeRequest = { command: command, date: dateIndex >= 0 ? extra[dateIndex + 1] : "" }
     var cmd = [scriptPath(), command].concat(baseArgs()).concat(extra)
     fetchProc.command = cmd
-    fetchProc.stdinEnabled = activeRequest.needsKey
     fetchProc.running = true
     return true
   }
@@ -196,8 +191,7 @@ Item {
 
   function loadHistory() {
     if (historyProc.running) return
-    // history never talks to a provider, so it gets no key flag.
-    historyProc.command = [scriptPath(), "history"].concat(baseArgs().filter(function(a) { return a !== "--nasa-key-stdin" }))
+    historyProc.command = [scriptPath(), "history"].concat(baseArgs())
     historyProc.running = true
   }
 
@@ -256,7 +250,6 @@ Item {
     id: fetchProc
     property string output: ""
     property string errors: ""
-    onStarted: if (root.activeRequest && root.activeRequest.needsKey) write(root.nasaApiKey + "\n")
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: fetchProc.output = text

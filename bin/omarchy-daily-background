@@ -16,8 +16,6 @@
 #   --market <mkt>                 [OMARCHY_DAILY_BACKGROUND_MARKET]     Bing market, default en-US
 #   --resolution <res>             [OMARCHY_DAILY_BACKGROUND_RESOLUTION] UHD (default), 1920x1200, 1920x1080
 #   --keep-days <n>                [OMARCHY_DAILY_BACKGROUND_KEEP_DAYS]  default 14
-#   --nasa-key-stdin               read the NASA API key as the first line of stdin (default DEMO_KEY)
-#   --nasa-key-file <path>         read the NASA API key from an owner-only file
 #   --dir <path>                   [OMARCHY_DAILY_BACKGROUND_DIR]        default ~/.local/share/omarchy-daily-background
 #   --no-apply                     download only
 #   --no-link                      do not link the image into the theme's background folder
@@ -28,22 +26,18 @@
 # Provider responses are treated as untrusted: every transfer is capped in
 # bytes and time, image URLs must sit on the provider's own hosts over HTTPS
 # with no redirects, and a downloaded image must decode to sane dimensions
-# before it is kept. The NASA API key never appears in any argv: it arrives
-# on stdin or from a file, and curl receives its URL through a config on
-# stdin. See test/run.sh for the cases this is checked against.
+# before it is kept. curl receives its URL through a config on stdin. See
+# test/run.sh for the cases this is checked against.
 
 set -uo pipefail
 
-VERSION="0.3.3"
+VERSION="0.4.0"
 UA="omarchy-daily-background/$VERSION (+https://github.com/debuggingmadejoyful/omarchy-daily-background)"
 
 SOURCE="${OMARCHY_DAILY_BACKGROUND_SOURCE:-bing}"
 MARKET="${OMARCHY_DAILY_BACKGROUND_MARKET:-en-US}"
 RESOLUTION="${OMARCHY_DAILY_BACKGROUND_RESOLUTION:-UHD}"
 KEEP_DAYS="${OMARCHY_DAILY_BACKGROUND_KEEP_DAYS:-14}"
-NASA_KEY="DEMO_KEY"
-NASA_KEY_STDIN=0
-NASA_KEY_FILE=""
 DATA_DIR="${OMARCHY_DAILY_BACKGROUND_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-daily-background}"
 APPLY=1
 LINK=1
@@ -65,10 +59,10 @@ IMAGE_TIMEOUT="${OMARCHY_DAILY_BACKGROUND_IMAGE_TIMEOUT:-120}"
 API_BING="https://www.bing.com/HPImageArchive.aspx"
 IMG_BING="https://www.bing.com"
 API_COMMONS="https://commons.wikimedia.org/w/api.php"
-API_NASA="https://api.nasa.gov/planetary/apod"
+API_NASA="https://science.nasa.gov/wp-json/wp/v2/apod-basic"
 ALLOWED_HOSTS_bing="www.bing.com bing.com"
 ALLOWED_HOSTS_wikimedia="upload.wikimedia.org thumb.wikimedia.org commons.wikimedia.org"
-ALLOWED_HOSTS_nasa="apod.nasa.gov api.nasa.gov"
+ALLOWED_HOSTS_nasa="science.nasa.gov assets.science.nasa.gov"
 PROTO="=https"
 
 # Test hook: point every endpoint at a local server (test/run.sh). Only that
@@ -117,7 +111,7 @@ url_allowed() {
 }
 
 usage() {
-  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 case "${1:-}" in
@@ -135,10 +129,6 @@ while (( $# > 0 )); do
     --resolution=*) RESOLUTION="${1#*=}"; shift ;;
     --keep-days) KEEP_DAYS="${2:-}"; shift 2 ;;
     --keep-days=*) KEEP_DAYS="${1#*=}"; shift ;;
-    --nasa-key-stdin) NASA_KEY_STDIN=1; shift ;;
-    --nasa-key-file) NASA_KEY_FILE="${2:-}"; shift 2 ;;
-    --nasa-key-file=*) NASA_KEY_FILE="${1#*=}"; shift ;;
-    --nasa-key | --nasa-key=*) die "--nasa-key is not accepted (it would expose the key in argv); use --nasa-key-stdin or --nasa-key-file" ;;
     --date) DATE="${2:-}"; shift 2 ;;
     --date=*) DATE="${1#*=}"; shift ;;
     --dir) DATA_DIR="${2:-}"; shift 2 ;;
@@ -164,25 +154,12 @@ for tool in curl jq file; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
 
-# The key is read before anything else so a caller writing it to our stdin
-# is never left blocked, and it is trimmed to one line.
-if (( NASA_KEY_STDIN )); then
-  IFS= read -r NASA_KEY || true
-  NASA_KEY="${NASA_KEY%$'\r'}"
-elif [[ -n $NASA_KEY_FILE ]]; then
-  [[ -f $NASA_KEY_FILE ]] || die "no such key file: $NASA_KEY_FILE"
-  IFS= read -r NASA_KEY <"$NASA_KEY_FILE" || true
-  NASA_KEY="${NASA_KEY%$'\r'}"
-fi
-[[ -n $NASA_KEY ]] || NASA_KEY="DEMO_KEY"
-[[ $NASA_KEY =~ ^[A-Za-z0-9_-]+$ ]] || die "NASA API key has unexpected characters"
-
 if [[ -n $TEST_BASE ]]; then
   test_host=$(url_host "$TEST_BASE") || die "OMARCHY_DAILY_BACKGROUND_TEST_BASE must be an http(s) URL"
   API_BING="$TEST_BASE/bing/HPImageArchive.aspx"
   IMG_BING="$TEST_BASE/bing"
   API_COMMONS="$TEST_BASE/commons/api.php"
-  API_NASA="$TEST_BASE/nasa/apod"
+  API_NASA="$TEST_BASE/nasa/apod-basic"
   ALLOWED_HOSTS_bing="$test_host"
   ALLOWED_HOSTS_wikimedia="$test_host"
   ALLOWED_HOSTS_nasa="$test_host"
@@ -202,8 +179,7 @@ http_get() {
   # rejects an honest oversized Content-Length before any body is read. On
   # any failure the output file is removed.
   # The URL reaches curl through a config document on its stdin rather than
-  # argv, so a query string carrying a credential is not visible in
-  # /proc/<pid>/cmdline.
+  # argv, so it is not visible in /proc/<pid>/cmdline.
   local url="$1" out="$2" max="$3" timeout="$4" headers status size config
   if ! url_allowed "$url" "$SOURCE"; then
     echo "refusing request to a URL off the $SOURCE host list or with unsafe characters" >&2
@@ -335,20 +311,24 @@ source_wikimedia() {
 }
 
 source_nasa() {
-  local date="$1" body media
-  body=$(http_json "$API_NASA?api_key=$NASA_KEY&date=$date") || return 1
-  media=$(jq -r '.media_type // empty' <<<"$body")
-  [[ $media == image ]] || return 1
-  if [[ $RESOLUTION == UHD ]]; then
-    META_URL=$(jq -r '.hdurl // .url // empty' <<<"$body")
-  else
-    META_URL=$(jq -r '.url // .hdurl // empty' <<<"$body")
-  fi
+  local date="$1" body link
+  body=$(http_json "$API_NASA/$(date -d "$date" +%y%m%d)") || return 1
+  [[ $(jq -r '.media_type // empty' <<<"$body") == image ]] || return 1
+  META_URL=$(jq -r '.hdurl // empty' <<<"$body")
   [[ -n $META_URL ]] || return 1
-  META_TITLE=$(jq -r '.title // empty' <<<"$body")
-  META_CREDIT=$(jq -r '.copyright // "NASA / public domain"' <<<"$body" | tr '\n' ' ' | sed 's/^ *//; s/ *$//')
-  META_LINK="https://apod.nasa.gov/apod/ap$(date -d "$date" +%y%m%d).html"
-  META_DESCRIPTION=$(jq -r '.explanation // empty' <<<"$body" | cut -c1-300)
+  META_TITLE=$(jq -r '.title // empty' <<<"$body" | strip_html)
+  META_CREDIT=$(jq -r '.copyright // empty' <<<"$body" | strip_html)
+  [[ -n $META_CREDIT ]] || META_CREDIT=$(jq -r '.credit // empty' <<<"$body" | strip_html)
+  [[ -n $META_CREDIT ]] || META_CREDIT="NASA"
+  link=$(jq -r '.permalink // empty' <<<"$body")
+  if [[ $link == https://science.nasa.gov/* ]] && url_safe "$link"; then
+    META_LINK="$link"
+  else
+    META_LINK="https://science.nasa.gov/apod/"
+  fi
+  META_DESCRIPTION=$(jq -r '.explanation // empty' <<<"$body" | strip_html)
+  META_DESCRIPTION="${META_DESCRIPTION#Explanation: }"
+  META_DESCRIPTION="${META_DESCRIPTION:0:300}"
   META_DATE="$date"
   return 0
 }
@@ -399,7 +379,7 @@ cmd_sources() {
   cat <<'LIST'
 bing       Bing image of the day (--market picks the region, --resolution UHD/1920x1200/1920x1080)
 wikimedia  Wikimedia Commons picture of the day (freely licensed; skips days whose picture is not a photo)
-nasa       NASA Astronomy Picture of the Day (--nasa-key; DEMO_KEY works but is rate limited; skips video days)
+nasa       NASA Astronomy Picture of the Day (science.nasa.gov, no key needed; skips video days)
 LIST
 }
 
@@ -484,7 +464,7 @@ cmd_fetch() {
   url_allowed "$META_URL" "$SOURCE" || die "refusing image URL off the $SOURCE host list: $META_URL"
 
   local ext tmp
-  ext="${META_URL##*.}"; ext="${ext%%\?*}"; ext="${ext,,}"
+  ext="${META_URL%%[?#]*}"; ext="${ext##*.}"; ext="${ext,,}"
   case "$ext" in jpg | jpeg | png | webp) ;; *) ext=jpg ;; esac
   path="$SOURCE_DIR/$today.$ext"
   tmp=$(mktemp "$SOURCE_DIR/.download.XXXXXX")

@@ -33,7 +33,7 @@ that folder.
 |-------------|--------------|-------|
 | `bing`      | Bing's image of the day | `market` picks the regional edition (`en-US`, `en-GB`, `en-ZA`, `de-DE`, `ja-JP`, ...). Images are © their photographers and licensed by Microsoft for wallpaper use only; the plugin never redistributes them. |
 | `wikimedia` | Wikimedia Commons picture of the day | Freely licensed; credit and licence go in the notification. Days whose picture is not a photo are skipped for the most recent day that is. |
-| `nasa`      | Astronomy Picture of the Day | Uses `DEMO_KEY` unless you set `nasaApiKey` (free at [api.nasa.gov](https://api.nasa.gov)). Video days fall back to the previous image. |
+| `nasa`      | Astronomy Picture of the Day | Read from science.nasa.gov, no API key needed. Video days fall back to the previous image. |
 
 Switch at any time:
 
@@ -88,7 +88,6 @@ form show these as a form too. The full entry:
       "notify": true,
       "reapplyOnThemeChange": true,
       "linkIntoTheme": true,
-      "nasaApiKey": "DEMO_KEY",
       "paused": false
         }
       ]
@@ -101,13 +100,12 @@ form show these as a form too. The full entry:
 |-----|---------|---------|
 | `provider` | `bing` | `bing`, `wikimedia` or `nasa`. (Not `source`: the bar reserves that key on a layout entry for a custom module path.) |
 | `market` | `en-US` | Bing region code |
-| `resolution` | `UHD` | `UHD` (3840 wide), `1920x1200` or `1920x1080`. For Wikimedia and NASA this picks the largest or a lighter variant. |
+| `resolution` | `UHD` | `UHD` (3840 wide), `1920x1200` or `1920x1080`. For Wikimedia this sets the width requested. NASA always uses the full-size image. |
 | `keepDays` | `14` | Downloads not fetched within this many days are deleted (a past day you fetched on purpose counts from when you fetched it) |
 | `checkIntervalMinutes` | `30` | How often to look for a new day's picture. Only hits the network when today's file is missing. |
 | `notify` | `true` | Show a notification with the title and credit when a new picture arrives |
 | `reapplyOnThemeChange` | `true` | `omarchy theme set` resets the background to the theme's own; put the daily picture back a few seconds later |
 | `linkIntoTheme` | `true` | Link each download into `~/.config/omarchy/backgrounds/<theme>/` so it shows up in the background switcher and `omarchy theme bg next` |
-| `nasaApiKey` | `DEMO_KEY` | Your api.nasa.gov key. It is handed to the fetcher on stdin and to curl through a config on stdin, so it never appears in any process's arguments. |
 | `paused` | `false` | Stop fetching and re-applying without disabling the plugin |
 
 ### Service only
@@ -160,17 +158,14 @@ works without the shell plugin, for a cron job or a hook:
 
 ```bash
 ~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background fetch --source nasa
-~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background fetch --source nasa --date 2000-01-01
+~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background fetch --source nasa --date 2026-11-30
 ~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background history --source nasa
-printf '%s\n' "$NASA_KEY" | ~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background fetch --source nasa --nasa-key-stdin
 ~/.config/omarchy/plugins/dovijoel.daily-background/bin/omarchy-daily-background --help
 ```
 
 It prints one JSON object describing the picture (`title`, `credit`, `link`,
-`path`, and whether it was `fresh` and `applied`). A NASA key is read from
-stdin (`--nasa-key-stdin`) or an owner-only file (`--nasa-key-file`); there is
-deliberately no `--nasa-key <key>` option and no environment variable, because
-both are readable by any process running as you.
+`path`, and whether it was `fresh` and `applied`). The NASA source uses
+science.nasa.gov and needs no key.
 
 ## How it works
 
@@ -196,20 +191,19 @@ The providers' replies are treated as hostile. The fetcher:
 - fetches images over HTTPS only, follows no redirects, and refuses any image
   URL whose host is not on the provider's own list (`bing.com`,
   `upload.wikimedia.org` / `thumb.wikimedia.org` / `commons.wikimedia.org`,
-  `apod.nasa.gov`);
+  `science.nasa.gov` / `assets.science.nasa.gov`);
 - keeps a download only if `file` reports JPEG, PNG or WebP and the header
   (read with `identify -ping`, no decode) gives dimensions of at most 16384
   a side and 40 megapixels;
 - removes partial or rejected files before anything else can see them;
-- keeps the NASA API key out of every argv: the shell service writes it to
-  the fetcher's stdin, and the fetcher gives curl its URL through a config
-  document on stdin rather than on the command line.
+- gives curl its URL through a config document on stdin rather than on the
+  command line, and refuses any URL with characters that could break out of it.
 
 `test/run.sh` starts a local provider that misbehaves on purpose (stalled,
 chunked, gzip-encoded, redirected, oversized and absurdly large responses,
 off-list hosts, non-images) and checks that every one is rejected and leaves
-nothing on disk. It also scans every readable process's arguments and
-environment during a NASA fetch to confirm the key is not there. It needs python3 and ImageMagick. The
+nothing on disk. It also serves NASA entries that are videos, missing or full
+of markup. It needs python3 and ImageMagick. The
 `OMARCHY_DAILY_BACKGROUND_TEST_BASE` variable it uses is the only way to
 point the fetcher anywhere but the real providers.
 
