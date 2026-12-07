@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "dovijoel.daily-background",
   "name": "Daily Background",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "author": "Dovi Joel",
   "license": "MIT",
   "description": "A new desktop background every day from Bing, Wikimedia Commons or NASA's Astronomy Picture of the Day, re-applied after theme changes, with a bar pill showing today's picture.",

@@ -34,7 +34,7 @@
 
 set -uo pipefail
 
-VERSION="0.3.2"
+VERSION="0.3.3"
 UA="omarchy-daily-background/$VERSION (+https://github.com/debuggingmadejoyful/omarchy-daily-background)"
 
 SOURCE="${OMARCHY_DAILY_BACKGROUND_SOURCE:-bing}"
@@ -95,9 +95,16 @@ url_host() {
   echo "${BASH_REMATCH[1]}"
 }
 
+url_safe() {
+  local url="$1" safe='^[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$'
+  (( ${#url} <= 2048 )) || return 1
+  [[ $url =~ $safe ]]
+}
+
 url_allowed() {
   # url_allowed <url> <provider>: https (http only for the test server) and a host on the provider's list.
   local url="$1" provider="$2" host allowed list
+  url_safe "$url" || return 1
   host=$(url_host "$url") || return 1
   if [[ -z $TEST_BASE ]]; then
     [[ ${url,,} == https://* ]] || return 1
@@ -198,9 +205,13 @@ http_get() {
   # argv, so a query string carrying a credential is not visible in
   # /proc/<pid>/cmdline.
   local url="$1" out="$2" max="$3" timeout="$4" headers status size config
+  if ! url_allowed "$url" "$SOURCE"; then
+    echo "refusing request to a URL off the $SOURCE host list or with unsafe characters" >&2
+    return 1
+  fi
   headers=$(mktemp) || return 1
   TMP_FILES+=("$headers")
-  config="url = \"${url//\"/%22}\""
+  printf -v config 'url = "%s"\n' "$url"
   curl -sS --proto "$PROTO" --max-redirs 0 --max-time "$timeout" --max-filesize "$max" \
     -A "$UA" -D "$headers" -K - <<<"$config" 2>/dev/null | head -c "$((max + 1))" >"$out"
   local rc=$?
@@ -279,7 +290,7 @@ source_bing() {
   body=$(http_json "$API_BING?format=js&idx=$offset&n=1&mkt=$MARKET") || return 1
   local urlbase title copyright link startdate
   urlbase=$(jq -r '.images[0].urlbase // empty' <<<"$body")
-  [[ -n $urlbase ]] || return 1
+  [[ $urlbase == /* ]] || return 1
   title=$(jq -r '.images[0].title // empty' <<<"$body")
   copyright=$(jq -r '.images[0].copyright // empty' <<<"$body")
   link=$(jq -r '.images[0].copyrightlink // empty' <<<"$body")

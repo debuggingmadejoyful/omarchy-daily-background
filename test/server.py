@@ -21,6 +21,7 @@ Usage: server.py <path-to-valid.jpg>   (prints the bound port on stdout)
 """
 import gzip
 import json
+import os
 import struct
 import sys
 import time
@@ -29,6 +30,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 VALID_JPEG = open(sys.argv[1], "rb").read()
+WORK_DIR = os.path.dirname(os.path.abspath(sys.argv[1]))
+HITS_FILE = os.path.join(WORK_DIR, "injected-hits")
+PWNED_FILE = os.path.join(WORK_DIR, "pwned")
+
+
+def hostile_suffix(scenario, base):
+    return {
+        "url-newline-output": '\noutput = "%s"' % PWNED_FILE,
+        "url-newline-output-bare": "\noutput = %s" % PWNED_FILE,
+        "url-newline-url": '\nurl = "%s/nasa/injected"' % base,
+        "url-crlf-output": '\r\noutput = "%s"' % PWNED_FILE,
+        "url-quote-output": '"\noutput = "%s"\n#' % PWNED_FILE,
+        "url-backslash": "\\",
+        "url-tab": "\tx",
+        "url-space-next": " --next " + base + "/nasa/injected",
+    }.get(scenario)
 
 
 def huge_png():
@@ -94,6 +111,18 @@ class Handler(BaseHTTPRequestHandler):
         image_url = self.base(scenario) + "/" + provider + "/image.jpg"
         if scenario == "image-bad-host":
             image_url = image_url.replace(self.headers["Host"].split(":")[0], "localhost", 1)
+        urlbase = "/th?id=OHR.Test"
+        suffix = hostile_suffix(scenario, self.base(scenario))
+        if suffix is not None:
+            image_url += suffix
+            urlbase += suffix
+        if scenario == "url-userinfo":
+            urlbase = "@localhost:9/th?id=OHR.Test"
+            image_url = image_url.replace("http://", "http://user@", 1)
+        if rest == "injected":
+            with open(HITS_FILE, "a") as hits:
+                hits.write(self.path + "\n")
+            return self.send(200, VALID_JPEG, "image/jpeg")
 
         # --- API responses -------------------------------------------------
         if rest in ("HPImageArchive.aspx", "api.php", "apod"):
@@ -102,7 +131,7 @@ class Handler(BaseHTTPRequestHandler):
             if scenario == "json-stalled":
                 return self.stall("application/json")
             if provider == "bing":
-                body = {"images": [{"urlbase": "/th?id=OHR.Test", "title": "Test", "copyright": "Test picture (© Nobody)",
+                body = {"images": [{"urlbase": urlbase, "title": "Test", "copyright": "Test picture (© Nobody)",
                                     "copyrightlink": "https://example.invalid", "startdate": "20260908"}]}
                 if scenario == "json-gzip":
                     return self.send(200, gzip.compress(json.dumps(body).encode()), extra={"Content-Encoding": "gzip"})

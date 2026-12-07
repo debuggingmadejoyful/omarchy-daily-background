@@ -107,6 +107,23 @@ echo "Image content"
 expect_reject image-huge-dims nasa
 expect_reject image-not-image bing
 
+echo "Hostile image URLs"
+for scenario in url-newline-output url-newline-output-bare url-newline-url url-crlf-output url-quote-output url-backslash url-tab url-space-next url-userinfo; do
+  for provider in bing wikimedia nasa; do
+    expect_reject "$scenario" "$provider"
+  done
+done
+if compgen -G "$work/pwned*" >/dev/null; then
+  echo "  FAIL  an injected output directive wrote $(compgen -G "$work/pwned*" | tr '\n' ' ')"; fail=$((fail + 1))
+else
+  echo "  ok    no injected output directive took effect"; pass=$((pass + 1))
+fi
+if [[ -s $work/injected-hits ]]; then
+  echo "  FAIL  an injected URL was requested: $(tr '\n' ' ' <"$work/injected-hits")"; fail=$((fail + 1))
+else
+  echo "  ok    no injected URL was requested"; pass=$((pass + 1))
+fi
+
 echo "Credential secrecy"
 # While a NASA fetch is stalled mid-request, no process on the machine that
 # we can inspect may show the key in its argv or environment: not the helper,
